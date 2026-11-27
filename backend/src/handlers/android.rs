@@ -28,8 +28,22 @@ use crate::{
 
 const MAX_SOURCE_FILES: usize = 3000;
 const MAX_SOURCE_BYTES: u64 = 512 * 1024;
+const MAX_PACKAGE_SEARCH_DEPTH: usize = 12;
+const MAX_PACKAGE_SEARCH_DIRECTORIES: usize = 5000;
 const MAX_SCREENSHOT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_PREVIEW_LOG_LINES: usize = 80;
+const IGNORED_SOURCE_DIRECTORIES: &[&str] = &[
+    ".git",
+    ".dart_tool",
+    ".gradle",
+    "Pods",
+    "build",
+    "coverage",
+    "generated",
+    "node_modules",
+    "target",
+    "vendor",
+];
 
 pub struct PreviewProcess {
     id: String,
@@ -370,12 +384,14 @@ pub async fn run_project(
     let root = tokio::fs::canonicalize(&repo_path)
         .await
         .map_err(|_| AppError::bad_request("项目目录不存在或无法访问"))?;
-    if tokio::fs::metadata(root.join("pubspec.yaml"))
-        .await
-        .is_err()
-    {
-        return Err(AppError::bad_request("项目目录中未找到 pubspec.yaml"));
-    }
+    let package_roots = find_flutter_package_roots(&root).await?;
+    let [flutter_root] = package_roots.as_slice() else {
+        return Err(AppError::bad_request(if package_roots.is_empty() {
+            "项目目录中未找到 Flutter 项目（pubspec.yaml 和 lib/）"
+        } else {
+            "项目目录中包含多个 Flutter 子项目，请关联具体的 Flutter 项目目录"
+        }));
+    };
 
     let mut preview = state.android_preview.lock().await;
     if let Some(current) = preview.as_mut() {
@@ -386,7 +402,7 @@ pub async fn run_project(
     }
 
     let mut child = flutter_run_command(&payload.device_id)
-        .current_dir(&root)
+        .current_dir(flutter_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -543,15 +559,6 @@ async fn scan_directory(
 ) -> Result<(), AppError> {
     let mut directories = VecDeque::from([(start, 0usize)]);
     let mut visited_files = 0usize;
-    let ignored = [
-        ".git",
-        ".dart_tool",
-        "build",
-        "node_modules",
-        "generated",
-        "coverage",
-        "vendor",
-    ];
 
     while let Some((directory, depth)) = directories.pop_front() {
         if depth > 12 || visited_files >= MAX_SOURCE_FILES {
@@ -574,7 +581,9 @@ async fn scan_directory(
                 continue;
             }
             if file_type.is_dir() {
-                if !ignored.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                if !IGNORED_SOURCE_DIRECTORIES
+                    .contains(&entry.file_name().to_string_lossy().as_ref())
+                {
                     directories.push_back((entry.path(), depth + 1));
                 }
                 continue;
@@ -628,26 +637,31 @@ async fn scan_project_sources(
     repo: &FsPath,
     target_stack: &str,
 ) -> Result<Vec<ScreenSource>, AppError> {
-    let directories: &[&str] = match target_stack {
-        "flutter" => &["lib"],
-        "react_native" => &["src", "app", "screens"],
-        "web" => &["src", "app", "pages"],
-        _ => &["src", "lib"],
-    };
     let mut results = Vec::new();
 
-    for relative in directories {
-        let start = repo.join(relative);
-        match tokio::fs::metadata(&start).await {
-            Ok(metadata) if metadata.is_dir() => {
-                scan_directory(repo, start, &mut results).await?;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(AppError::bad_request(format!(
-                    "无法访问项目源码目录：{error}"
-                )));
+    if target_stack == "flutter" {
+        for package_root in find_flutter_package_roots(repo).await? {
+            scan_directory(repo, package_root.join("lib"), &mut results).await?;
+        }
+    } else {
+        let directories: &[&str] = match target_stack {
+            "react_native" => &["src", "app", "screens"],
+            "web" => &["src", "app", "pages"],
+            _ => &["src", "lib"],
+        };
+        for relative in directories {
+            let start = repo.join(relative);
+            match tokio::fs::metadata(&start).await {
+                Ok(metadata) if metadata.is_dir() => {
+                    scan_directory(repo, start, &mut results).await?;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(AppError::bad_request(format!(
+                        "无法访问项目源码目录：{error}"
+                    )));
+                }
             }
         }
     }
@@ -660,6 +674,73 @@ async fn scan_project_sources(
     results
         .dedup_by(|left, right| left.source_path == right.source_path && left.name == right.name);
     Ok(results)
+}
+
+async fn is_directory(path: &FsPath) -> Result<bool, AppError> {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AppError::bad_request(format!(
+            "无法访问 Flutter 项目目录：{error}"
+        ))),
+    }
+}
+
+async fn is_flutter_package(path: &FsPath) -> Result<bool, AppError> {
+    let manifest = path.join("pubspec.yaml");
+    match tokio::fs::metadata(&manifest).await {
+        Ok(metadata) if metadata.is_file() => is_directory(&path.join("lib")).await,
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AppError::bad_request(format!(
+            "无法读取 Flutter 项目清单：{error}"
+        ))),
+    }
+}
+
+async fn find_flutter_package_roots(repo: &FsPath) -> Result<Vec<PathBuf>, AppError> {
+    if is_flutter_package(repo).await? {
+        return Ok(vec![repo.to_path_buf()]);
+    }
+
+    let mut roots = Vec::new();
+    let mut directories = VecDeque::from([(repo.to_path_buf(), 0usize)]);
+    let mut visited = 0usize;
+    while let Some((directory, depth)) = directories.pop_front() {
+        if depth > MAX_PACKAGE_SEARCH_DEPTH || visited >= MAX_PACKAGE_SEARCH_DIRECTORIES {
+            break;
+        }
+        visited += 1;
+
+        if directory != repo && is_flutter_package(&directory).await? {
+            roots.push(directory);
+            continue;
+        }
+
+        let mut entries = tokio::fs::read_dir(&directory)
+            .await
+            .map_err(|error| AppError::bad_request(format!("读取项目目录失败：{error}")))?;
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|error| AppError::bad_request(format!("枚举项目目录失败：{error}")))?
+        {
+            let file_type = entry
+                .file_type()
+                .await
+                .map_err(|error| AppError::bad_request(format!("读取项目目录信息失败：{error}")))?;
+            if !file_type.is_dir()
+                || file_type.is_symlink()
+                || IGNORED_SOURCE_DIRECTORIES
+                    .contains(&entry.file_name().to_string_lossy().as_ref())
+            {
+                continue;
+            }
+            directories.push_back((entry.path(), depth + 1));
+        }
+    }
+    roots.sort();
+    Ok(roots)
 }
 
 async fn project_source_info(
@@ -799,6 +880,33 @@ mod tests {
             "void buildCheckout() {}",
         );
         assert_eq!(fallback, vec!["Checkout Page"]);
+    }
+
+    #[tokio::test]
+    async fn scans_flutter_screens_from_a_nested_package() {
+        let repo = std::env::temp_dir().join(format!("app-factory-scan-{}", Uuid::new_v4()));
+        let package = repo.join("frontend");
+        let page = package.join("lib/src/pages/home_page.dart");
+        tokio::fs::create_dir_all(page.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(package.join("pubspec.yaml"), "name: test_app\n")
+            .await
+            .unwrap();
+        tokio::fs::write(&page, "class HomePage extends StatelessWidget {}")
+            .await
+            .unwrap();
+
+        let result = scan_project_sources(&repo, "flutter").await;
+        let _ = tokio::fs::remove_dir_all(&repo).await;
+        let sources = result.unwrap();
+
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].name, "HomePage");
+        assert_eq!(
+            sources[0].source_path,
+            "frontend/lib/src/pages/home_page.dart"
+        );
     }
 
     #[test]
