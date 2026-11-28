@@ -93,20 +93,30 @@ pub async fn seed_demo(pool: &MySqlPool) -> anyhow::Result<()> {
         .await?;
     }
 
-    sqlx::query(
-        "INSERT INTO workflows (id, project_id, name, status) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&link_workflow_id)
-    .bind(&link_id)
-    .bind("Link 同城 · V1 迭代")
-    .bind("running")
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("INSERT INTO workflows (id, project_id, name, status) VALUES (?, ?, ?, ?)")
+        .bind(&link_workflow_id)
+        .bind(&link_id)
+        .bind("Link 同城 · V1 迭代")
+        .bind("running")
+        .execute(&mut *tx)
+        .await?;
 
     let link_steps = [
-        ("done", "完成 V1 需求池，聚焦社区 / 闲置 / 组局。", "需求已冻结。"),
-        ("done", "收集 20 个本地社交 / 服务类 UI 参考。", "素材已进 UI 库。"),
-        ("running", "输出首页、社区、发布三条主流程线框。", "首页先做。"),
+        (
+            "done",
+            "完成 V1 需求池，聚焦社区 / 闲置 / 组局。",
+            "需求已冻结。",
+        ),
+        (
+            "done",
+            "收集 20 个本地社交 / 服务类 UI 参考。",
+            "素材已进 UI 库。",
+        ),
+        (
+            "running",
+            "输出首页、社区、发布三条主流程线框。",
+            "首页先做。",
+        ),
         ("pending", "", ""),
         ("pending", "", ""),
         ("pending", "", ""),
@@ -131,15 +141,13 @@ pub async fn seed_demo(pool: &MySqlPool) -> anyhow::Result<()> {
         .await?;
     }
 
-    sqlx::query(
-        "INSERT INTO workflows (id, project_id, name, status) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&outdoor_workflow_id)
-    .bind(&outdoor_id)
-    .bind("户外地图 · 单城市 MVP")
-    .bind("draft")
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("INSERT INTO workflows (id, project_id, name, status) VALUES (?, ?, ?, ?)")
+        .bind(&outdoor_workflow_id)
+        .bind(&outdoor_id)
+        .bind("户外地图 · 单城市 MVP")
+        .bind("draft")
+        .execute(&mut *tx)
+        .await?;
 
     let outdoor_steps = [
         ("done", "确定单城市 + 50 个种子营地。", ""),

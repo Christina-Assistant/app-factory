@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Database, FolderKanban, GitBranch, Images, LayoutDashboard } from 'lucide-react';
+import {
+  Database,
+  FolderKanban,
+  GitBranch,
+  Images,
+  LayoutDashboard,
+  LogOut,
+} from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { api } from '../api';
+import { api, type AuthUser } from '../api';
+import { useToast } from './Toast';
 
 const navItems = [
   { to: '/', label: '总览', icon: LayoutDashboard, end: true },
@@ -10,10 +18,17 @@ const navItems = [
   { to: '/workflows', label: '工作流', icon: GitBranch },
 ];
 
-export default function Layout() {
+interface Props {
+  user: AuthUser;
+  onLogout: () => Promise<void>;
+}
+
+export default function Layout({ user, onLogout }: Props) {
+  const toast = useToast();
   const [databaseStatus, setDatabaseStatus] = useState<
     'checking' | 'connected' | 'disconnected'
   >('checking');
+  const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -44,6 +59,17 @@ export default function Layout() {
       : databaseStatus === 'disconnected'
         ? '本地数据库未连接'
         : '正在检查数据库';
+
+  const logout = async () => {
+    setLoggingOut(true);
+    try {
+      await onLogout();
+    } catch (error) {
+      toast((error as Error).message, 'error');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -85,7 +111,19 @@ export default function Layout() {
             <span>App Factory</span>
           </div>
           <span className="window-caption">工作区</span>
-          <span className="window-local">本机</span>
+          <div className="window-account">
+            <span className="window-user">{user.username}</span>
+            <button
+              className="window-logout"
+              onClick={() => void logout()}
+              disabled={loggingOut}
+              title="退出登录"
+              aria-label="退出登录"
+            >
+              <LogOut size={14} />
+              <span>{loggingOut ? '退出中…' : '退出'}</span>
+            </button>
+          </div>
         </header>
         <main className="main">
           <Outlet />

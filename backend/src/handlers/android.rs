@@ -51,9 +51,13 @@ pub struct PreviewProcess {
     device_id: String,
     started_at: String,
     child: Child,
+    backend_child: Child,
+    backend_binary_path: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     exit_code: Option<i32>,
+    backend_exit_code: Option<i32>,
     stopped: bool,
+    backend_stopped: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,6 +82,7 @@ pub struct PreviewStatus {
     pub started_at: String,
     pub state: String,
     pub exit_code: Option<i32>,
+    pub backend_state: String,
     pub logs: Vec<String>,
 }
 
@@ -236,6 +241,20 @@ fn preview_state(preview: &PreviewProcess) -> &'static str {
     }
 }
 
+fn backend_state(preview: &PreviewProcess) -> &'static str {
+    if preview.backend_stopped {
+        "stopped"
+    } else if let Some(exit_code) = preview.backend_exit_code {
+        if exit_code == 0 {
+            "completed"
+        } else {
+            "failed"
+        }
+    } else {
+        "running"
+    }
+}
+
 async fn preview_response(preview: &PreviewProcess) -> PreviewStatus {
     PreviewStatus {
         id: preview.id.clone(),
@@ -244,8 +263,181 @@ async fn preview_response(preview: &PreviewProcess) -> PreviewStatus {
         started_at: preview.started_at.clone(),
         state: preview_state(preview).to_string(),
         exit_code: preview.exit_code,
+        backend_state: backend_state(preview).to_string(),
         logs: preview.logs.lock().await.iter().cloned().collect(),
     }
+}
+
+async fn remove_backend_binary(path: &FsPath) {
+    if let Err(error) = tokio::fs::remove_file(path).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %path.display(), error = %error, "failed to remove temporary Go backend binary");
+        }
+    }
+}
+
+async fn cleanup_backend_binary(preview: &mut PreviewProcess) {
+    if let Some(path) = preview.backend_binary_path.take() {
+        remove_backend_binary(&path).await;
+    }
+}
+
+fn select_go_main_package(output: &str, backend_root: &FsPath) -> Result<String, AppError> {
+    let packages: Vec<_> = output
+        .lines()
+        .filter_map(|line| {
+            let (directory, import_path) = line.split_once('\t')?;
+            (!import_path.is_empty()).then_some((FsPath::new(directory), import_path))
+        })
+        .collect();
+
+    if let Some((_, import_path)) = packages
+        .iter()
+        .find(|(directory, _)| *directory == backend_root)
+    {
+        return Ok((*import_path).to_string());
+    }
+
+    for suffix in ["/cmd/api", "/cmd/server"] {
+        let preferred: Vec<_> = packages
+            .iter()
+            .filter(|(_, import_path)| import_path.ends_with(suffix))
+            .collect();
+        match preferred.as_slice() {
+            [(_, import_path)] => return Ok((*import_path).to_string()),
+            [] => {}
+            _ => {
+                return Err(AppError::bad_request(format!(
+                    "Go 后端中找到多个 {suffix} 服务入口"
+                )));
+            }
+        }
+    }
+
+    match packages.as_slice() {
+        [(_, import_path)] => Ok((*import_path).to_string()),
+        [] => Err(AppError::bad_request(
+            "Go 后端目录及其子目录中没有找到可运行的 main 包",
+        )),
+        _ => Err(AppError::bad_request(format!(
+            "Go 后端中找到多个 main 包，请只保留一个服务入口：{}",
+            packages
+                .iter()
+                .map(|(_, import_path)| *import_path)
+                .collect::<Vec<_>>()
+                .join("、")
+        ))),
+    }
+}
+
+async fn build_go_backend(backend_root: &FsPath) -> Result<PathBuf, AppError> {
+    let mut list_command = Command::new("go");
+    list_command
+        .args([
+            "list",
+            "-f",
+            r#"{{if eq .Name "main"}}{{.Dir}}{{"\t"}}{{.ImportPath}}{{end}}"#,
+            "./...",
+        ])
+        .current_dir(backend_root)
+        .kill_on_drop(true);
+    let list_output = tokio::time::timeout(Duration::from_secs(300), list_command.output())
+        .await
+        .map_err(|_| AppError::unavailable("扫描 Go 后端项目超时（超过 5 分钟）"))?
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                AppError::unavailable("找不到 Go，请安装 Go 并将 go 加入 PATH")
+            } else {
+                AppError::internal(format!("扫描 Go 后端项目失败：{error}"))
+            }
+        })?;
+    if !list_output.status.success() {
+        let detail = String::from_utf8_lossy(&list_output.stderr);
+        return Err(AppError::bad_request(format!(
+            "扫描 Go 后端项目失败：{}",
+            detail.trim().chars().take(800).collect::<String>()
+        )));
+    }
+    let package =
+        select_go_main_package(&String::from_utf8_lossy(&list_output.stdout), backend_root)?;
+
+    let binary_path = std::env::temp_dir().join(format!(
+        "app-factory-backend-{}{}",
+        Uuid::new_v4(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let mut command = Command::new("go");
+    command
+        .args(["build", "-o"])
+        .arg(&binary_path)
+        .arg(package)
+        .current_dir(backend_root)
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(Duration::from_secs(300), command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::unavailable(
+                "找不到 Go，请安装 Go 并将 go 加入 PATH",
+            ));
+        }
+        Ok(Err(error)) => {
+            return Err(AppError::internal(format!("启动 Go 编译失败：{error}")));
+        }
+        Err(_) => {
+            remove_backend_binary(&binary_path).await;
+            return Err(AppError::unavailable("Go 后端编译超时（超过 5 分钟）"));
+        }
+    };
+
+    if !output.status.success() {
+        remove_backend_binary(&binary_path).await;
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(AppError::bad_request(if detail.is_empty() {
+            "Go 后端编译失败".to_string()
+        } else {
+            format!(
+                "Go 后端编译失败：{}",
+                detail.chars().take(800).collect::<String>()
+            )
+        }));
+    }
+
+    Ok(binary_path)
+}
+
+async fn find_go_backend_root(project_root: &FsPath) -> Result<PathBuf, AppError> {
+    let mut checked = Vec::new();
+    for ancestor in project_root.ancestors().take(3) {
+        for directory in ["backend", "server"] {
+            let candidate = ancestor.join(directory);
+            let go_mod = candidate.join("go.mod");
+            match tokio::fs::metadata(&go_mod).await {
+                Ok(metadata) if metadata.is_file() => {
+                    return tokio::fs::canonicalize(&candidate).await.map_err(|error| {
+                        AppError::bad_request(format!(
+                            "无法访问 Go 后端目录 {}：{error}",
+                            candidate.display()
+                        ))
+                    });
+                }
+                Ok(_) => checked.push(format!("{} (go.mod 不是文件)", candidate.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    checked.push(format!("{} (未找到 go.mod)", candidate.display()));
+                }
+                Err(error) => {
+                    return Err(AppError::bad_request(format!(
+                        "无法检查 Go 后端目录 {}：{error}",
+                        candidate.display()
+                    )));
+                }
+            }
+        }
+    }
+    Err(AppError::bad_request(format!(
+        "未找到 Go 后端项目。已检查：{}",
+        checked.join("；")
+    )))
 }
 
 async fn refresh_preview(preview: &mut PreviewProcess) -> Result<(), AppError> {
@@ -256,6 +448,40 @@ async fn refresh_preview(preview: &mut PreviewProcess) -> Result<(), AppError> {
             preview.exit_code = status.code().or(Some(-1));
         }
     }
+    if preview.backend_exit_code.is_none() {
+        if let Some(status) = preview
+            .backend_child
+            .try_wait()
+            .map_err(|error| AppError::internal(format!("读取 Go 后端进程状态失败：{error}")))?
+        {
+            preview.backend_exit_code = status.code().or(Some(-1));
+            cleanup_backend_binary(preview).await;
+        }
+    }
+    Ok(())
+}
+
+async fn stop_preview_process(preview: &mut PreviewProcess) -> Result<(), AppError> {
+    refresh_preview(preview).await?;
+    if preview.exit_code.is_none() {
+        preview
+            .child
+            .kill()
+            .await
+            .map_err(|error| AppError::internal(format!("停止 Flutter 预览失败：{error}")))?;
+        preview.exit_code = Some(-1);
+    }
+    if preview.backend_exit_code.is_none() {
+        preview
+            .backend_child
+            .kill()
+            .await
+            .map_err(|error| AppError::internal(format!("停止 Go 后端失败：{error}")))?;
+        preview.backend_exit_code = Some(-1);
+    }
+    preview.stopped = true;
+    preview.backend_stopped = true;
+    cleanup_backend_binary(preview).await;
     Ok(())
 }
 
@@ -393,24 +619,57 @@ pub async fn run_project(
         }));
     };
 
+    let backend_root = find_go_backend_root(&root).await?;
+    let backend_binary_path = build_go_backend(&backend_root).await?;
     let mut preview = state.android_preview.lock().await;
     if let Some(current) = preview.as_mut() {
         refresh_preview(current).await?;
         if current.exit_code.is_none() {
+            remove_backend_binary(&backend_binary_path).await;
             return Err(AppError::conflict("已有 Flutter 项目正在模拟器中运行"));
         }
+        stop_preview_process(current).await?;
     }
 
-    let mut child = flutter_run_command(&payload.device_id)
-        .current_dir(flutter_root)
+    let mut backend_child = match Command::new(&backend_binary_path)
+        .current_dir(&backend_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| tool_error("flutter", error))?;
+    {
+        Ok(child) => child,
+        Err(error) => {
+            remove_backend_binary(&backend_binary_path).await;
+            return Err(AppError::internal(format!("启动 Go 后端失败：{error}")));
+        }
+    };
+
+    let child = flutter_run_command(&payload.device_id)
+        .current_dir(flutter_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = backend_child.kill().await;
+            let _ = backend_child.wait().await;
+            remove_backend_binary(&backend_binary_path).await;
+            return Err(tool_error("flutter", error));
+        }
+    };
 
     let logs = Arc::new(Mutex::new(VecDeque::new()));
+    if let Some(stdout) = backend_child.stdout.take() {
+        tokio::spawn(read_output(stdout, "backend out", logs.clone()));
+    }
+    if let Some(stderr) = backend_child.stderr.take() {
+        tokio::spawn(read_output(stderr, "backend err", logs.clone()));
+    }
     if let Some(stdout) = child.stdout.take() {
         tokio::spawn(read_output(stdout, "out", logs.clone()));
     }
@@ -424,9 +683,13 @@ pub async fn run_project(
         device_id: payload.device_id,
         started_at: Utc::now().to_rfc3339(),
         child,
+        backend_child,
+        backend_binary_path: Some(backend_binary_path),
         logs,
         exit_code: None,
+        backend_exit_code: None,
         stopped: false,
+        backend_stopped: false,
     };
     let response = preview_response(&process).await;
     *preview = Some(process);
@@ -458,16 +721,7 @@ pub async fn stop_preview(
     let Some(active) = preview.as_mut() else {
         return Ok(Json(None));
     };
-    refresh_preview(active).await?;
-    if active.exit_code.is_none() {
-        active
-            .child
-            .kill()
-            .await
-            .map_err(|error| AppError::internal(format!("停止 Flutter 预览失败：{error}")))?;
-        active.stopped = true;
-        active.exit_code = Some(-1);
-    }
+    stop_preview_process(active).await?;
     Ok(Json(Some(preview_response(active).await)))
 }
 
@@ -828,9 +1082,10 @@ pub async fn capture_screen(
 
     let id = Uuid::new_v4().to_string();
     let filename = format!("android-{id}.png");
-    let image_url = format!("/uploads/{filename}");
-    let target = state.upload_dir.join(&filename);
-    tokio::fs::write(&target, output.stdout).await?;
+    let image_url = state
+        .image_storage
+        .store(&filename, "image/png", output.stdout)
+        .await?;
 
     let insert = sqlx::query(
         "INSERT INTO android_screenshots
@@ -846,7 +1101,9 @@ pub async fn capture_screen(
     .await;
 
     if let Err(error) = insert {
-        let _ = tokio::fs::remove_file(&target).await;
+        if let Err(cleanup_error) = state.image_storage.remove(&filename).await {
+            tracing::warn!(error = ?cleanup_error, "failed to clean up screenshot after database error");
+        }
         return Err(error.into());
     }
 
@@ -864,6 +1121,41 @@ pub async fn capture_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_nested_go_main_package() {
+        let backend_root = std::env::temp_dir().join("app-factory-go-server");
+        let package_dir = backend_root.join("cmd").join("api");
+        let utility_dir = backend_root.join("cmd").join("migrate");
+        let output = format!(
+            "{}\texample.com/server/cmd/migrate\n{}\texample.com/server/cmd/api\n",
+            utility_dir.display(),
+            package_dir.display()
+        );
+
+        assert_eq!(
+            select_go_main_package(&output, &backend_root).unwrap(),
+            "example.com/server/cmd/api"
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_go_server_in_workspace_parent() {
+        let workspace = std::env::temp_dir().join(format!("app-factory-go-{}", Uuid::new_v4()));
+        let project_root = workspace.join("mobile");
+        let server_root = workspace.join("server");
+        tokio::fs::create_dir_all(&project_root).await.unwrap();
+        tokio::fs::create_dir_all(&server_root).await.unwrap();
+        tokio::fs::write(server_root.join("go.mod"), "module example.com/server\n")
+            .await
+            .unwrap();
+
+        let expected = tokio::fs::canonicalize(&server_root).await.unwrap();
+        let result = find_go_backend_root(&project_root).await;
+        let _ = tokio::fs::remove_dir_all(&workspace).await;
+
+        assert_eq!(result.unwrap(), expected);
+    }
 
     #[test]
     fn finds_screen_classes_and_named_files() {

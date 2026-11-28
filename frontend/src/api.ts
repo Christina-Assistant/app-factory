@@ -12,6 +12,10 @@ import type {
   WorkflowDetail,
   WorkflowInput,
   WorkflowSummary,
+  WorkflowAiPlan,
+  GeneratedWorkflowStep,
+  NextStepAdvice,
+  StepReview,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
@@ -19,6 +23,16 @@ const API_BASE = import.meta.env.VITE_API_URL || '/api';
 export interface HealthStatus {
   status: 'ok' | 'unavailable';
   database?: 'connected' | 'disconnected';
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+}
+
+export interface AuthStatus {
+  setup_required: boolean;
+  user: AuthUser | null;
 }
 
 function query(params: Record<string, string | undefined>): string {
@@ -63,6 +77,26 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   health: () => request<HealthStatus>('/health'),
   stats: () => request<Stats>('/stats'),
+
+  auth: {
+    status: () => request<AuthStatus>('/auth/status'),
+    setup: (username: string, password: string) =>
+      request<AuthStatus>('/auth/setup', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }),
+    register: (username: string, password: string) =>
+      request<AuthStatus>('/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }),
+    login: (username: string, password: string) =>
+      request<AuthStatus>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }),
+    logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  },
 
   android: {
     status: () => request<AndroidStatus>('/android/status'),
@@ -140,6 +174,19 @@ export const api = {
       request<WorkflowDetail>(`/workflows/${workflowId}/steps/${stepId}`, {
         method: 'PATCH',
         body: JSON.stringify(input),
+      }),
+    aiGenerate: (id: string) =>
+      request<WorkflowAiPlan>(`/workflows/${id}/ai/generate`, { method: 'POST' }),
+    aiNextStep: (id: string) =>
+      request<NextStepAdvice>(`/workflows/${id}/ai/next-step`, { method: 'POST' }),
+    aiReviewStep: (workflowId: string, stepId: string) =>
+      request<StepReview>(`/workflows/${workflowId}/ai/review/${stepId}`, {
+        method: 'POST',
+      }),
+    replaceSteps: (id: string, steps: GeneratedWorkflowStep[]) =>
+      request<WorkflowDetail>(`/workflows/${id}/steps/replace`, {
+        method: 'POST',
+        body: JSON.stringify({ steps }),
       }),
     remove: (id: string) =>
       request<void>(`/workflows/${id}`, { method: 'DELETE' }),

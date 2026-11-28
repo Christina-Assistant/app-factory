@@ -1,12 +1,15 @@
+mod ai;
 mod config;
 mod db;
 mod error;
 mod handlers;
 mod models;
 mod seed;
+mod storage;
 
 use axum::{
     extract::DefaultBodyLimit,
+    middleware,
     routing::{delete, get, patch, post},
     Json, Router,
 };
@@ -16,7 +19,8 @@ use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
-use handlers::{android, projects, stats, ui_assets, uploads, workflows, AppState};
+use handlers::{android, auth, projects, stats, ui_assets, uploads, workflows, AppState};
+use storage::ImageStorage;
 
 async fn health(
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -48,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
+    let image_storage = ImageStorage::new(&config).await?;
 
     let pool = db::init_pool(&config.database_url).await?;
     tracing::info!("database connected");
@@ -58,56 +63,74 @@ async fn main() -> anyhow::Result<()> {
 
     let app_state = AppState {
         pool,
-        upload_dir: config.upload_dir.clone(),
+        image_storage,
+        ai: ai::AiClient::new(config.ai_base_url, config.ai_api_key, config.ai_model)?,
+        session_cookie_secure: config.session_cookie_secure,
         android_preview: Default::default(),
     };
 
-    let app = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/stats", get(stats::get))
-        .route("/api/projects", get(projects::list).post(projects::create))
-        .route("/api/projects/import", post(projects::import))
-        .route("/api/projects/{id}/screens", get(android::screens))
+    let protected_api = Router::new()
+        .route("/stats", get(stats::get))
+        .route("/projects", get(projects::list).post(projects::create))
+        .route("/projects/import", post(projects::import))
+        .route("/projects/{id}/screens", get(android::screens))
         .route(
-            "/api/projects/{id}/screens/capture",
+            "/projects/{id}/screens/capture",
             post(android::capture_screen),
         )
         .route(
-            "/api/projects/{id}",
+            "/projects/{id}",
             get(projects::get)
                 .patch(projects::update)
                 .delete(projects::delete),
         )
+        .route("/ui-assets", get(ui_assets::list).post(ui_assets::create))
+        .route("/ui-assets/{id}", delete(ui_assets::delete))
+        .route("/workflows", get(workflows::list).post(workflows::create))
         .route(
-            "/api/ui-assets",
-            get(ui_assets::list).post(ui_assets::create),
-        )
-        .route("/api/ui-assets/{id}", delete(ui_assets::delete))
-        .route(
-            "/api/workflows",
-            get(workflows::list).post(workflows::create),
-        )
-        .route(
-            "/api/workflows/{id}",
+            "/workflows/{id}",
             get(workflows::get)
                 .patch(workflows::update)
                 .delete(workflows::delete),
         )
         .route(
-            "/api/workflows/{id}/steps/{step_id}",
+            "/workflows/{id}/steps/{step_id}",
             patch(workflows::update_step),
         )
-        .route("/api/uploads", post(uploads::upload))
-        .route("/api/android/status", get(android::status))
+        .route("/workflows/{id}/ai/generate", post(workflows::ai_generate))
         .route(
-            "/api/android/emulators/start",
-            post(android::start_emulator),
+            "/workflows/{id}/ai/next-step",
+            post(workflows::ai_next_step),
         )
-        .route("/api/android/projects/{id}/run", post(android::run_project))
         .route(
-            "/api/android/preview",
+            "/workflows/{id}/ai/review/{step_id}",
+            post(workflows::ai_review_step),
+        )
+        .route(
+            "/workflows/{id}/steps/replace",
+            post(workflows::replace_steps),
+        )
+        .route("/uploads", post(uploads::upload))
+        .route("/android/status", get(android::status))
+        .route("/android/emulators/start", post(android::start_emulator))
+        .route("/android/projects/{id}/run", post(android::run_project))
+        .route(
+            "/android/preview",
             get(android::preview_status).delete(android::stop_preview),
         )
+        .route_layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            auth::require_auth,
+        ));
+
+    let app = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/status", get(auth::status))
+        .route("/api/auth/setup", post(auth::setup))
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .nest("/api", protected_api)
         .nest_service("/uploads", ServeDir::new(config.upload_dir.clone()))
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(CorsLayer::permissive())

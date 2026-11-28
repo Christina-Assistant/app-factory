@@ -35,6 +35,17 @@ pub async fn upload(
         if !content_type.is_empty() && !content_type.starts_with("image/") {
             return Err(AppError::bad_request("上传文件不是图片"));
         }
+        let content_type = if content_type.is_empty() {
+            match extension.as_str() {
+                "jpg" | "jpeg" => "image/jpeg",
+                "png" => "image/png",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => unreachable!("extension was validated above"),
+            }
+        } else {
+            content_type.as_str()
+        };
 
         let data = field.bytes().await?;
         if data.is_empty() {
@@ -45,12 +56,12 @@ pub async fn upload(
         }
 
         let filename = format!("{}.{}", Uuid::new_v4(), extension);
-        let target = state.upload_dir.join(&filename);
-        tokio::fs::write(&target, &data).await?;
+        let url = state
+            .image_storage
+            .store(&filename, content_type, data.to_vec())
+            .await?;
 
-        return Ok(Json(UploadResponse {
-            url: format!("/uploads/{filename}"),
-        }));
+        return Ok(Json(UploadResponse { url }));
     }
 
     Err(AppError::bad_request("没有找到 file 字段"))

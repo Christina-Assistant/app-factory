@@ -113,8 +113,8 @@ pub async fn create(
         }
     }
 
-    let tags_json = serde_json::to_string(&tags)
-        .map_err(|error| AppError::internal(error.to_string()))?;
+    let tags_json =
+        serde_json::to_string(&tags).map_err(|error| AppError::internal(error.to_string()))?;
     let id = Uuid::new_v4().to_string();
 
     sqlx::query(

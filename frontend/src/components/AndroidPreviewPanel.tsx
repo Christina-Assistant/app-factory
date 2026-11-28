@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Camera, FileCode2, Play, RefreshCw, Smartphone, Square } from 'lucide-react';
 import { api } from '../api';
-import type { AndroidStatus, Project, ProjectScreens } from '../types';
+import type { AndroidScreenshot, AndroidStatus, Project, ProjectScreens } from '../types';
 import { formatDateTime } from '../constants';
 import { useToast } from './Toast';
 
@@ -82,21 +82,13 @@ export default function AndroidPreviewPanel({ project }: Props) {
     if (!deviceId) return;
     setBusy('run');
     try {
-      await api.android.runProject(project.id, deviceId);
-      toast('Flutter 正在构建并启动');
+      const preview = await api.android.runProject(project.id, deviceId);
+      toast('Go 后端已启动，Flutter 正在构建并启动');
       setAndroid((current) =>
         current
           ? {
               ...current,
-              preview: {
-                id: '',
-                project_id: project.id,
-                device_id: deviceId,
-                started_at: new Date().toISOString(),
-                state: 'running',
-                exit_code: null,
-                logs: [],
-              },
+              preview,
             }
           : current
       );
@@ -111,7 +103,7 @@ export default function AndroidPreviewPanel({ project }: Props) {
     setBusy('stop');
     try {
       await api.android.stopPreview();
-      toast('已停止 Flutter 预览');
+      toast('已停止 Flutter 预览和 Go 后端');
     } catch (error) {
       toast((error as Error).message, 'error');
     } finally {
@@ -144,6 +136,14 @@ export default function AndroidPreviewPanel({ project }: Props) {
 
   const readyDevices = android?.devices.filter((device) => device.state === 'device') ?? [];
   const preview = android?.preview;
+  const backendRunning = preview?.backend_state === 'running';
+  const canStopPreview = preview?.state === 'running' || backendRunning;
+  const screenshotByName = new Map<string, AndroidScreenshot>();
+  for (const screenshot of screens?.screenshots ?? []) {
+    if (!screenshotByName.has(screenshot.screen_name)) {
+      screenshotByName.set(screenshot.screen_name, screenshot);
+    }
+  }
 
   return (
     <section className="panel detail-section android-preview">
@@ -153,10 +153,18 @@ export default function AndroidPreviewPanel({ project }: Props) {
             <Smartphone size={17} />
             Android 预览
           </h2>
-          <p>启动本机模拟器运行项目，并整理源码界面与实机截图。</p>
+          <p>运行时会先启动 backend/ 或 server/ 下的 Go 服务，再启动 Flutter 应用。</p>
         </div>
-        <span className={`android-state${preview?.state === 'running' ? ' running' : ''}`}>
-          {preview?.state === 'running' ? '预览运行中' : readyDevices.length ? '设备已连接' : '等待设备'}
+        <span className={`android-state${preview?.state === 'running' || backendRunning ? ' running' : ''}`}>
+          {preview?.state === 'running'
+            ? '预览运行中'
+            : backendRunning
+              ? 'Go 后端运行中'
+              : preview?.backend_state === 'failed'
+                ? 'Go 后端已退出'
+                : readyDevices.length
+                  ? '设备已连接'
+                  : '等待设备'}
         </span>
       </div>
 
@@ -205,10 +213,10 @@ export default function AndroidPreviewPanel({ project }: Props) {
             <Smartphone size={14} />
             {busy === 'emulator' ? '启动中…' : '启动模拟器'}
           </button>
-          {preview?.state === 'running' ? (
+          {canStopPreview ? (
             <button className="btn danger" onClick={stopPreview} disabled={busy !== ''}>
               <Square size={13} />
-              {busy === 'stop' ? '停止中…' : '停止运行'}
+              {busy === 'stop' ? '停止中…' : '停止运行与后端'}
             </button>
           ) : (
             <button
@@ -246,26 +254,44 @@ export default function AndroidPreviewPanel({ project }: Props) {
           <div className="screen-panel-heading">
             <h3>
               <FileCode2 size={15} />
-              源码识别界面
+              识别页面预览
             </h3>
             <span>{screens?.sources.length ?? 0}</span>
           </div>
-          <p className="screen-hint">
-            从 Screen、Page、View 文件和组件名识别；无法静态判断的页面可手动录入。
-          </p>
+          <p className="screen-hint">按源码页面名称关联最近保存的模拟器截图；选择页面后可继续截取更新。</p>
           {screens?.sources.length ? (
-            <div className="screen-source-list">
-              {screens.sources.map((screen) => (
-                <button
-                  type="button"
-                  className={`screen-source${screenName === screen.name ? ' selected' : ''}`}
-                  key={`${screen.source_path}:${screen.name}`}
-                  onClick={() => setScreenName(screen.name)}
-                >
-                  <strong>{screen.name}</strong>
-                  <code>{screen.source_path}</code>
-                </button>
-              ))}
+            <div className="screen-preview-grid">
+              {screens.sources.map((screen) => {
+                const screenshot = screenshotByName.get(screen.name);
+                return (
+                  <button
+                    type="button"
+                    className={`screen-preview-card${screenName === screen.name ? ' selected' : ''}`}
+                    key={`${screen.source_path}:${screen.name}`}
+                    onClick={() => setScreenName(screen.name)}
+                    aria-pressed={screenName === screen.name}
+                    title={screen.source_path}
+                  >
+                    {screenshot ? (
+                      <img
+                        className="screen-preview-image"
+                        src={screenshot.image_url}
+                        alt={`${screen.name} 页面截图`}
+                        loading="lazy"
+                      />
+                    ) : (
+                      <span className="screen-preview-placeholder">
+                        <Camera size={18} />
+                        <span>尚无页面图</span>
+                      </span>
+                    )}
+                    <span className="screen-preview-meta">
+                      <strong>{screen.name}</strong>
+                      <code>{screen.source_path}</code>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div className="screen-source-empty">

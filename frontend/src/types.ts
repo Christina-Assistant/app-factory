@@ -72,8 +72,33 @@ export interface WorkflowStep {
   name: string;
   status: string;
   output: string;
+  acceptance_criteria: string;
   notes: string;
   updated_at: string;
+}
+
+export interface GeneratedWorkflowStep {
+  name: string;
+  deliverables: string;
+  acceptance_criteria: string;
+}
+
+export interface WorkflowAiPlan {
+  summary: string;
+  steps: GeneratedWorkflowStep[];
+}
+
+export interface NextStepAdvice {
+  summary: string;
+  next_action: string;
+  reasons: string[];
+}
+
+export interface StepReview {
+  verdict: string;
+  strengths: string[];
+  gaps: string[];
+  recommendations: string[];
 }
 
 export interface WorkflowDetail extends WorkflowSummary {
@@ -88,6 +113,7 @@ export interface WorkflowInput {
 export interface StepInput {
   status?: string;
   output?: string;
+  acceptance_criteria?: string;
   notes?: string;
 }
 
@@ -112,6 +138,7 @@ export interface AndroidPreview {
   started_at: string;
   state: 'running' | 'completed' | 'failed' | 'stopped';
   exit_code: number | null;
+  backend_state: 'starting' | 'running' | 'completed' | 'failed' | 'stopped';
   logs: string[];
 }
 

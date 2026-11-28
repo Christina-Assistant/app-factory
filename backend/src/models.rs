@@ -175,6 +175,7 @@ pub struct WorkflowStep {
     pub name: String,
     pub status: String,
     pub output: String,
+    pub acceptance_criteria: String,
     pub notes: String,
     pub updated_at: NaiveDateTime,
 }
@@ -223,6 +224,7 @@ pub struct UpdateWorkflow {
 pub struct UpdateStep {
     pub status: Option<String>,
     pub output: Option<String>,
+    pub acceptance_criteria: Option<String>,
     pub notes: Option<String>,
 }
 
