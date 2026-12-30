@@ -19,7 +19,10 @@ use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
-use handlers::{android, auth, projects, stats, ui_assets, uploads, workflows, AppState};
+use handlers::{
+    android, auth, design, flutter_project, graph, icons, projects, stats, ui_assets, uploads,
+    workflows, AppState,
+};
 use storage::ImageStorage;
 
 async fn health(
@@ -67,6 +70,8 @@ async fn main() -> anyhow::Result<()> {
         ai: ai::AiClient::new(config.ai_base_url, config.ai_api_key, config.ai_model)?,
         session_cookie_secure: config.session_cookie_secure,
         android_preview: Default::default(),
+        builds: Default::default(),
+        apps_dir: config.apps_dir.clone(),
     };
 
     let protected_api = Router::new()
@@ -111,6 +116,46 @@ async fn main() -> anyhow::Result<()> {
             post(workflows::replace_steps),
         )
         .route("/uploads", post(uploads::upload))
+        .route("/icons", get(icons::list).post(icons::create))
+        .route("/icons/{id}", delete(icons::delete))
+        .route(
+            "/projects/{id}/design",
+            get(design::get).put(design::update),
+        )
+        .route("/projects/{id}/pages", post(design::create_pages))
+        .route(
+            "/projects/{id}/pages/ai-generate",
+            post(design::ai_generate),
+        )
+        .route(
+            "/projects/{id}/pages/{page_id}",
+            patch(design::update_page).delete(design::delete_page),
+        )
+        .route("/projects/{id}/pages/order", axum::routing::put(design::reorder))
+        .route(
+            "/projects/{id}/snapshots",
+            get(design::snapshots).post(design::create_snapshot),
+        )
+        .route(
+            "/projects/{id}/snapshots/{snapshot_id}/restore",
+            post(design::restore_snapshot),
+        )
+        .route(
+            "/page-templates",
+            get(design::templates).post(design::create_template),
+        )
+        .route("/page-templates/{id}", delete(design::delete_template))
+        .route("/projects/{id}/sources", get(flutter_project::sources))
+        .route("/projects/{id}/export", post(flutter_project::write))
+        .route(
+            "/projects/{id}/build-apk",
+            get(flutter_project::build_status).post(flutter_project::build_apk),
+        )
+        .route("/projects/{id}/apk", get(flutter_project::download_apk))
+        .route(
+            "/workflows/{id}/graph",
+            get(graph::get).put(graph::save),
+        )
         .route("/android/status", get(android::status))
         .route("/android/emulators/start", post(android::start_emulator))
         .route("/android/projects/{id}/run", post(android::run_project))
