@@ -6,6 +6,8 @@ import {
   Images,
   LayoutDashboard,
   LogOut,
+  Shapes,
+  Smartphone,
 } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { api, type AuthUser } from '../api';
@@ -14,6 +16,8 @@ import { useToast } from './Toast';
 const navItems = [
   { to: '/', label: '总览', icon: LayoutDashboard, end: true },
   { to: '/projects', label: '项目', icon: FolderKanban },
+  { to: '/builder', label: '创造 App', icon: Smartphone },
+  { to: '/icons', label: '图标库', icon: Shapes },
   { to: '/ui-library', label: 'UI 库', icon: Images },
   { to: '/workflows', label: '工作流', icon: GitBranch },
 ];
