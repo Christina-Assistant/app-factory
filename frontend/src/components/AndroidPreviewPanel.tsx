@@ -83,7 +83,7 @@ export default function AndroidPreviewPanel({ project }: Props) {
     setBusy('run');
     try {
       const preview = await api.android.runProject(project.id, deviceId);
-      toast('Go 后端已启动，Flutter 正在构建并启动');
+      toast('Flutter 正在构建并启动');
       setAndroid((current) =>
         current
           ? {
@@ -103,7 +103,7 @@ export default function AndroidPreviewPanel({ project }: Props) {
     setBusy('stop');
     try {
       await api.android.stopPreview();
-      toast('已停止 Flutter 预览和 Go 后端');
+      toast('已停止预览');
     } catch (error) {
       toast((error as Error).message, 'error');
     } finally {
@@ -153,7 +153,7 @@ export default function AndroidPreviewPanel({ project }: Props) {
             <Smartphone size={17} />
             Android 预览
           </h2>
-          <p>运行时会先启动 backend/ 或 server/ 下的 Go 服务，再启动 Flutter 应用。</p>
+          <p>项目里有 backend/ 或 server/ 下的 Go 服务时会先启动它，再启动 Flutter 应用。</p>
         </div>
         <span className={`android-state${preview?.state === 'running' || backendRunning ? ' running' : ''}`}>
           {preview?.state === 'running'
@@ -216,7 +216,7 @@ export default function AndroidPreviewPanel({ project }: Props) {
           {canStopPreview ? (
             <button className="btn danger" onClick={stopPreview} disabled={busy !== ''}>
               <Square size={13} />
-              {busy === 'stop' ? '停止中…' : '停止运行与后端'}
+              {busy === 'stop' ? '停止中…' : '停止运行'}
             </button>
           ) : (
             <button
