@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::{
     error::AppError,
-    handlers::{ensure_local_request, AppState},
+    handlers::{ensure_local_request, plain_path, AppState},
 };
 
 const MAX_SOURCE_FILES: usize = 3000;
@@ -51,7 +51,8 @@ pub struct PreviewProcess {
     device_id: String,
     started_at: String,
     child: Child,
-    backend_child: Child,
+    /// 项目里没有 Go 后端时为 `None`。
+    backend_child: Option<Child>,
     backend_binary_path: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     exit_code: Option<i32>,
@@ -242,7 +243,9 @@ fn preview_state(preview: &PreviewProcess) -> &'static str {
 }
 
 fn backend_state(preview: &PreviewProcess) -> &'static str {
-    if preview.backend_stopped {
+    if preview.backend_child.is_none() {
+        "none"
+    } else if preview.backend_stopped {
         "stopped"
     } else if let Some(exit_code) = preview.backend_exit_code {
         if exit_code == 0 {
@@ -449,13 +452,14 @@ async fn refresh_preview(preview: &mut PreviewProcess) -> Result<(), AppError> {
         }
     }
     if preview.backend_exit_code.is_none() {
-        if let Some(status) = preview
-            .backend_child
-            .try_wait()
-            .map_err(|error| AppError::internal(format!("读取 Go 后端进程状态失败：{error}")))?
-        {
-            preview.backend_exit_code = status.code().or(Some(-1));
-            cleanup_backend_binary(preview).await;
+        if let Some(backend) = preview.backend_child.as_mut() {
+            if let Some(status) = backend
+                .try_wait()
+                .map_err(|error| AppError::internal(format!("读取 Go 后端进程状态失败：{error}")))?
+            {
+                preview.backend_exit_code = status.code().or(Some(-1));
+                cleanup_backend_binary(preview).await;
+            }
         }
     }
     Ok(())
@@ -472,12 +476,13 @@ async fn stop_preview_process(preview: &mut PreviewProcess) -> Result<(), AppErr
         preview.exit_code = Some(-1);
     }
     if preview.backend_exit_code.is_none() {
-        preview
-            .backend_child
-            .kill()
-            .await
-            .map_err(|error| AppError::internal(format!("停止 Go 后端失败：{error}")))?;
-        preview.backend_exit_code = Some(-1);
+        if let Some(backend) = preview.backend_child.as_mut() {
+            backend
+                .kill()
+                .await
+                .map_err(|error| AppError::internal(format!("停止 Go 后端失败：{error}")))?;
+            preview.backend_exit_code = Some(-1);
+        }
     }
     preview.stopped = true;
     preview.backend_stopped = true;
@@ -547,7 +552,7 @@ pub async fn start_emulator(
     ))
 }
 
-async fn read_output<R>(stream: R, label: &'static str, logs: Arc<Mutex<VecDeque<String>>>)
+pub(crate) async fn read_output<R>(stream: R, label: &'static str, logs: Arc<Mutex<VecDeque<String>>>)
 where
     R: AsyncRead + Unpin,
 {
@@ -619,35 +624,44 @@ pub async fn run_project(
         }));
     };
 
-    let backend_root = find_go_backend_root(&root).await?;
-    let backend_binary_path = build_go_backend(&backend_root).await?;
+    // 有 backend/ 或 server/ 下的 Go 服务就一起启动，没有就只启动 Flutter。
+    let backend_root = find_go_backend_root(&root).await.ok();
+    let backend_binary_path = match &backend_root {
+        Some(backend_root) => Some(build_go_backend(backend_root).await?),
+        None => None,
+    };
     let mut preview = state.android_preview.lock().await;
     if let Some(current) = preview.as_mut() {
         refresh_preview(current).await?;
         if current.exit_code.is_none() {
-            remove_backend_binary(&backend_binary_path).await;
+            if let Some(binary) = &backend_binary_path {
+                remove_backend_binary(binary).await;
+            }
             return Err(AppError::conflict("已有 Flutter 项目正在模拟器中运行"));
         }
         stop_preview_process(current).await?;
     }
 
-    let mut backend_child = match Command::new(&backend_binary_path)
-        .current_dir(&backend_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            remove_backend_binary(&backend_binary_path).await;
-            return Err(AppError::internal(format!("启动 Go 后端失败：{error}")));
+    let mut backend_child = None;
+    if let (Some(binary), Some(directory)) = (&backend_binary_path, &backend_root) {
+        match Command::new(binary)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => backend_child = Some(child),
+            Err(error) => {
+                remove_backend_binary(binary).await;
+                return Err(AppError::internal(format!("启动 Go 后端失败：{error}")));
+            }
         }
-    };
+    }
 
     let child = flutter_run_command(&payload.device_id)
-        .current_dir(flutter_root)
+        .current_dir(plain_path(flutter_root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -656,19 +670,25 @@ pub async fn run_project(
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {
-            let _ = backend_child.kill().await;
-            let _ = backend_child.wait().await;
-            remove_backend_binary(&backend_binary_path).await;
+            if let Some(backend) = backend_child.as_mut() {
+                let _ = backend.kill().await;
+                let _ = backend.wait().await;
+            }
+            if let Some(binary) = &backend_binary_path {
+                remove_backend_binary(binary).await;
+            }
             return Err(tool_error("flutter", error));
         }
     };
 
     let logs = Arc::new(Mutex::new(VecDeque::new()));
-    if let Some(stdout) = backend_child.stdout.take() {
-        tokio::spawn(read_output(stdout, "backend out", logs.clone()));
-    }
-    if let Some(stderr) = backend_child.stderr.take() {
-        tokio::spawn(read_output(stderr, "backend err", logs.clone()));
+    if let Some(backend) = backend_child.as_mut() {
+        if let Some(stdout) = backend.stdout.take() {
+            tokio::spawn(read_output(stdout, "backend out", logs.clone()));
+        }
+        if let Some(stderr) = backend.stderr.take() {
+            tokio::spawn(read_output(stderr, "backend err", logs.clone()));
+        }
     }
     if let Some(stdout) = child.stdout.take() {
         tokio::spawn(read_output(stdout, "out", logs.clone()));
@@ -684,7 +704,7 @@ pub async fn run_project(
         started_at: Utc::now().to_rfc3339(),
         child,
         backend_child,
-        backend_binary_path: Some(backend_binary_path),
+        backend_binary_path,
         logs,
         exit_code: None,
         backend_exit_code: None,
@@ -952,7 +972,7 @@ async fn is_flutter_package(path: &FsPath) -> Result<bool, AppError> {
     }
 }
 
-async fn find_flutter_package_roots(repo: &FsPath) -> Result<Vec<PathBuf>, AppError> {
+pub(crate) async fn find_flutter_package_roots(repo: &FsPath) -> Result<Vec<PathBuf>, AppError> {
     if is_flutter_package(repo).await? {
         return Ok(vec![repo.to_path_buf()]);
     }
