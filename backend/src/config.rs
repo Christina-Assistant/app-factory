@@ -13,6 +13,8 @@ pub struct Config {
     pub ai_api_key: Option<String>,
     pub ai_model: String,
     pub seed_demo: bool,
+    /// 新建应用的 Flutter 工程放在这里（`APPS_DIR`，默认 `apps`）。
+    pub apps_dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl Config {
             ai_api_key,
             ai_model,
             seed_demo,
+            apps_dir: PathBuf::from(std::env::var("APPS_DIR").unwrap_or_else(|_| "apps".into())),
         })
     }
 }
