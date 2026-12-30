@@ -71,7 +71,7 @@ async fn load_summary(pool: &MySqlPool, id: &str) -> Result<WorkflowSummary, App
         .ok_or_else(|| AppError::not_found("工作流不存在"))
 }
 
-async fn load_detail(pool: &MySqlPool, id: &str) -> Result<WorkflowDetail, AppError> {
+pub(crate) async fn load_detail(pool: &MySqlPool, id: &str) -> Result<WorkflowDetail, AppError> {
     let summary = load_summary(pool, id).await?;
     let steps = sqlx::query_as::<_, WorkflowStep>(&format!(
         "{SELECT_STEP} WHERE workflow_id = ? ORDER BY position ASC"
@@ -81,6 +81,29 @@ async fn load_detail(pool: &MySqlPool, id: &str) -> Result<WorkflowDetail, AppEr
     .await?;
 
     Ok(WorkflowDetail::new(summary, steps))
+}
+
+/// 按步骤状态重算工作流状态。
+pub(crate) async fn refresh_status(pool: &MySqlPool, workflow_id: &str) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE workflows
+         SET status = CASE
+             WHEN EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status = 'blocked') THEN 'blocked'
+             WHEN NOT EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status <> 'done') THEN 'done'
+             WHEN EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status IN ('running', 'done')) THEN 'running'
+             ELSE 'draft'
+           END,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?",
+    )
+    .bind(workflow_id)
+    .bind(workflow_id)
+    .bind(workflow_id)
+    .bind(workflow_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
 }
 
 pub async fn list(
@@ -253,23 +276,7 @@ pub async fn update_step(
     .execute(&state.pool)
     .await?;
 
-    sqlx::query(
-        "UPDATE workflows
-         SET status = CASE
-             WHEN EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status = 'blocked') THEN 'blocked'
-             WHEN NOT EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status <> 'done') THEN 'done'
-             WHEN EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status IN ('running', 'done')) THEN 'running'
-             ELSE 'draft'
-           END,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?",
-    )
-    .bind(&workflow_id)
-    .bind(&workflow_id)
-    .bind(&workflow_id)
-    .bind(&workflow_id)
-    .execute(&state.pool)
-    .await?;
+    refresh_status(&state.pool, &workflow_id).await?;
 
     Ok(Json(load_detail(&state.pool, &workflow_id).await?))
 }
