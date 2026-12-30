@@ -7,6 +7,7 @@ import {
   Images,
   Pencil,
   Plus,
+  Smartphone,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
@@ -123,6 +124,10 @@ export default function ProjectDetailPage() {
         subtitle={project.description || '还没有描述'}
         actions={
           <>
+            <Link className="btn primary" to={`/projects/${project.id}/builder`}>
+              <Smartphone size={14} />
+              设计应用
+            </Link>
             <button className="btn" onClick={() => setEditOpen(true)}>
               <Pencil size={14} />
               编辑
