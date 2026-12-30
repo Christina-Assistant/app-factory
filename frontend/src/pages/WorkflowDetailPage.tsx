@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Check, GitBranch, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, GitBranch, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import {
   STEP_STATUSES,
@@ -19,6 +19,7 @@ import type {
 import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import StatusPill from '../components/StatusPill';
+import WorkflowGraphPanel from '../components/WorkflowGraphPanel';
 import { useToast } from '../components/Toast';
 
 interface StepEditorProps {
@@ -436,43 +437,16 @@ export default function WorkflowDetailPage() {
       </section>
 
       <div className="steps-head">
-        <h2>流水线步骤</h2>
-        <p>按执行顺序连接；选择节点查看并更新产出。</p>
+        <h2>流程图</h2>
+        <p>拖动节点、连线表示先后依赖；点节点查看并更新产出。</p>
       </div>
 
-      <div className="workflow-flow-scroll">
-        <ol className="workflow-flow" aria-label="工作流步骤图">
-          {workflow.steps.map((step, index) => (
-            <li className="workflow-flow-item" key={step.id}>
-              <button
-                type="button"
-                className={`workflow-flow-node s-node-${step.status}${selectedStepId === step.id ? ' selected' : ''}`}
-                onClick={() => setSelectedStepId(step.id)}
-                aria-pressed={selectedStepId === step.id}
-              >
-                <span className="workflow-node-top">
-                  <span className="workflow-node-number">
-                    {String(step.position).padStart(2, '0')}
-                  </span>
-                  <StatusPill status={step.status} kind="step" />
-                </span>
-                <strong>{step.name}</strong>
-                <span className="workflow-node-output">
-                  {step.output || step.notes || '尚未记录产出'}
-                </span>
-              </button>
-              {index < workflow.steps.length - 1 ? (
-                <span
-                  className={`workflow-flow-connector${step.status === 'done' ? ' complete' : ''}`}
-                  aria-hidden="true"
-                >
-                  <ArrowRight size={18} />
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <WorkflowGraphPanel
+        workflow={workflow}
+        selectedStepId={selectedStepId}
+        onSelect={setSelectedStepId}
+        onSaved={setWorkflow}
+      />
 
       <div className="steps-head step-detail-head">
         <h2>{selectedStep ? `步骤详情 · ${selectedStep.name}` : '步骤详情'}</h2>
