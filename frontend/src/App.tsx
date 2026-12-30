@@ -9,6 +9,9 @@ import RegisterPage from './pages/RegisterPage';
 import ProjectDetailPage from './pages/ProjectDetailPage';
 import ProjectsPage from './pages/ProjectsPage';
 import UiLibraryPage from './pages/UiLibraryPage';
+import BuilderHomePage from './pages/BuilderHomePage';
+import BuilderPage from './pages/BuilderPage';
+import IconLibraryPage from './pages/IconLibraryPage';
 import WorkflowDetailPage from './pages/WorkflowDetailPage';
 import WorkflowsPage from './pages/WorkflowsPage';
 
@@ -90,6 +93,9 @@ export default function App() {
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:id" element={<ProjectDetailPage />} />
           <Route path="/ui-library" element={<UiLibraryPage />} />
+          <Route path="/builder" element={<BuilderHomePage />} />
+          <Route path="/projects/:id/builder" element={<BuilderPage />} />
+          <Route path="/icons" element={<IconLibraryPage />} />
           <Route path="/workflows" element={<WorkflowsPage />} />
           <Route path="/workflows/:id" element={<WorkflowDetailPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
