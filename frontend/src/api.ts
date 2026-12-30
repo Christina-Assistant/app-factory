@@ -16,6 +16,21 @@ import type {
   GeneratedWorkflowStep,
   NextStepAdvice,
   StepReview,
+  AiPages,
+  AppDesign,
+  AppPage,
+  ExportResult,
+  FlowGraph,
+  IconAsset,
+  IconInput,
+  NewPage,
+  BuildStatus,
+  CustomTemplate,
+  DesignUpdate,
+  PageSchema,
+  ProjectSources,
+  Snapshot,
+  WriteRequest,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
@@ -190,6 +205,82 @@ export const api = {
       }),
     remove: (id: string) =>
       request<void>(`/workflows/${id}`, { method: 'DELETE' }),
+    graph: (id: string) => request<FlowGraph>(`/workflows/${id}/graph`),
+    saveGraph: (id: string, graph: FlowGraph) =>
+      request<{ workflow: WorkflowDetail; graph: FlowGraph }>(`/workflows/${id}/graph`, {
+        method: 'PUT',
+        body: JSON.stringify(graph),
+      }),
+  },
+
+  icons: {
+    list: (params: { project_id?: string; q?: string } = {}) =>
+      request<IconAsset[]>(`/icons${query(params)}`),
+    create: (input: IconInput) =>
+      request<IconAsset>('/icons', { method: 'POST', body: JSON.stringify(input) }),
+    remove: (id: string) => request<void>(`/icons/${id}`, { method: 'DELETE' }),
+  },
+
+  design: {
+    get: (projectId: string) => request<AppDesign>(`/projects/${projectId}/design`),
+    update: (projectId: string, input: DesignUpdate) =>
+      request<AppDesign>(`/projects/${projectId}/design`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }),
+    addPages: (projectId: string, pages: NewPage[], replace = false) =>
+      request<AppDesign>(`/projects/${projectId}/pages`, {
+        method: 'POST',
+        body: JSON.stringify({ pages, replace }),
+      }),
+    updatePage: (
+      projectId: string,
+      pageId: string,
+      input: Partial<Pick<AppPage, 'name' | 'route' | 'schema' | 'flow_x' | 'flow_y'>>
+    ) =>
+      request<AppDesign>(`/projects/${projectId}/pages/${pageId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }),
+    removePage: (projectId: string, pageId: string) =>
+      request<AppDesign>(`/projects/${projectId}/pages/${pageId}`, { method: 'DELETE' }),
+    aiGenerate: (projectId: string, description: string) =>
+      request<AiPages>(`/projects/${projectId}/pages/ai-generate`, {
+        method: 'POST',
+        body: JSON.stringify({ description }),
+      }),
+    reorder: (projectId: string, ids: string[]) =>
+      request<AppDesign>(`/projects/${projectId}/pages/order`, {
+        method: 'PUT',
+        body: JSON.stringify({ ids }),
+      }),
+    snapshots: (projectId: string) => request<Snapshot[]>(`/projects/${projectId}/snapshots`),
+    createSnapshot: (projectId: string, label: string) =>
+      request<Snapshot[]>(`/projects/${projectId}/snapshots`, {
+        method: 'POST',
+        body: JSON.stringify({ label }),
+      }),
+    restoreSnapshot: (projectId: string, snapshotId: string) =>
+      request<AppDesign>(`/projects/${projectId}/snapshots/${snapshotId}/restore`, {
+        method: 'POST',
+      }),
+    sources: (projectId: string) => request<ProjectSources>(`/projects/${projectId}/sources`),
+    export: (projectId: string, input: WriteRequest) =>
+      request<ExportResult>(`/projects/${projectId}/export`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    buildStatus: (projectId: string) => request<BuildStatus>(`/projects/${projectId}/build-apk`),
+    buildApk: (projectId: string) =>
+      request<BuildStatus>(`/projects/${projectId}/build-apk`, { method: 'POST' }),
+    apkUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/apk`,
+  },
+
+  templates: {
+    list: () => request<CustomTemplate[]>('/page-templates'),
+    create: (name: string, schema: PageSchema) =>
+      request<void>('/page-templates', { method: 'POST', body: JSON.stringify({ name, schema }) }),
+    remove: (id: string) => request<void>(`/page-templates/${id}`, { method: 'DELETE' }),
   },
 
   upload: async (file: File) => {
